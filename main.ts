@@ -131,6 +131,7 @@ class ReferenceGutter extends MarkdownRenderChild {
     this.resizeObserver.disconnect();
     this.mutationObserver.disconnect();
     if (this.frame !== null) this.containerEl.ownerDocument.defaultView?.cancelAnimationFrame(this.frame);
+    this.containerEl.querySelectorAll(".dbbl-has-leading-emoji").forEach((item) => item.classList.remove("dbbl-has-leading-emoji"));
     this.gutter.remove();
     this.containerEl.classList.remove("dbbl-has-reference-gutter");
   }
@@ -159,6 +160,9 @@ class ReferenceGutter extends MarkdownRenderChild {
       badge.setAttribute("aria-label", badge.title);
       this.gutter.append(badge);
       const leadingEmoji = findLeadingEmoji(item);
+      if (item.classList.contains("dbbl-has-leading-emoji") !== !!leadingEmoji) {
+        item.classList.toggle("dbbl-has-leading-emoji", !!leadingEmoji);
+      }
       let emoji: HTMLElement | undefined;
       if (leadingEmoji) {
         emoji = this.containerEl.ownerDocument.createElement("span");
@@ -182,9 +186,21 @@ class ReferenceGutter extends MarkdownRenderChild {
         badge.hidden = !visible;
         if (emoji) emoji.hidden = !visible;
         if (visible) {
-          const itemTop = `${item.getBoundingClientRect().top - top}px`;
+          const itemRect = item.getBoundingClientRect();
+          const itemTop = `${itemRect.top - top}px`;
           badge.style.top = itemTop;
-          if (emoji) emoji.style.top = itemTop;
+          if (emoji) {
+            emoji.style.top = itemTop;
+            const range = item.ownerDocument.createRange();
+            range.selectNodeContents(item);
+            const nested = Array.from(item.children).find((child) => child.matches("ul, ol, .dbbl-portal"));
+            if (nested) range.setEndBefore(nested);
+            const contentRect = range.getBoundingClientRect();
+            if (contentRect.height > 0) {
+              item.style.setProperty("--dbbl-item-highlight-height", `${Math.max(0, contentRect.bottom - itemRect.top)}px`);
+            }
+            range.detach();
+          }
         }
       }
     });

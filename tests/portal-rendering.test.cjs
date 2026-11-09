@@ -289,7 +289,15 @@ test("portal root is unwrapped while descendant lists and bullets use Obsidian s
 function domElement(tag = "span", classes = []) {
   const element = {
     nodeType: 1, tag, classes, childNodes: [], dataset: {},
-    classList: { contains: (name) => element.className === name || classes.includes(name) },
+    classList: {
+      contains: (name) => element.className === name || classes.includes(name),
+      toggle(name, enabled) {
+        const index = classes.indexOf(name);
+        if (enabled && index < 0) classes.push(name);
+        if (!enabled && index >= 0) classes.splice(index, 1);
+      },
+      remove(name) { this.toggle(name, false); },
+    },
     matches: (selector) => selector.split(", ").some((part) =>
       part.startsWith(".") ? element.classList.contains(part.slice(1)) : tag === part,
     ),
@@ -305,7 +313,17 @@ function domElement(tag = "span", classes = []) {
       element.childNodes.splice(element.childNodes.indexOf(reference), 0, child);
     },
   };
-  element.ownerDocument = { createElement: (name) => domElement(name) };
+  element.ownerDocument = {
+    createElement: (name) => domElement(name),
+    createRange: () => ({
+      selectNodeContents(item) { this.item = item; },
+      setEndBefore() {},
+      getBoundingClientRect() { return { height: 35, bottom: this.item.getBoundingClientRect().top + 35 }; },
+      detach() {},
+    }),
+  };
+  element.children = [];
+  element.style = { setProperty(name, value) { this[name] = value; } };
   return element;
 }
 
@@ -413,6 +431,10 @@ test("gutter shows all items including zero counts and refreshes on metadata cha
     ["2", "10px"], ["1", "50px"], ["2", "90px"], ["0", "120px"], ["0", "150px"],
   ]);
   assert.deepEqual(emojis().map((emoji) => [emoji.textContent, emoji.style.top]), [["🌿", "10px"], ["🌿", "90px"]]);
+  assert.equal(items[0].classList.contains("dbbl-has-leading-emoji"), true);
+  assert.equal(items[0].style["--dbbl-item-highlight-height"], "35px");
+  assert.equal(items[1].classList.contains("dbbl-has-leading-emoji"), false);
+  assert.equal(mirroredRoot.classList.contains("dbbl-has-leading-emoji"), true);
   assert.equal(badges()[0].title, "Referenced 2 times");
   assert.deepEqual(badges().map((badge) => Number(badge.style["--dbbl-reference-intensity"])), [
     0.24, 0.18, 0.24, 0, 0,

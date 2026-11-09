@@ -12,7 +12,7 @@ A custom Obsidian plugin scaffold for dependency-style bullet lists.
   The portal root is rendered directly inside its wrapper; child lists use Obsidian-style bullet markup.
   Circular references are shown as a warning instead of expanding indefinitely.
 - In reading mode, every list item has a circular badge in the left gutter showing the number of direct same-note portal links to it, including zero for unreferenced items. Its accent background becomes stronger as the count increases, up to a capped intensity. Badges share a column regardless of nesting and appear on mirrored tasks too. Expanded copies do not increase the count.
-- A leading emoji on a list item is shown next to its badge in the reading-mode gutter, including in portals. The source Markdown and editor view are unchanged.
+- A leading emoji on a list item is shown next to its badge in the reading-mode gutter, including in portals, and its text has a pale green background. The source Markdown and editor view are unchanged.
 
 ## Development
 

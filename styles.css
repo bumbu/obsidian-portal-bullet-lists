@@ -81,8 +81,7 @@
 .dbbl-has-leading-emoji {
   background-image: linear-gradient(#e2f4df, #e2f4df);
   background-repeat: no-repeat;
-  background-size: 100% 1.5em;
-  background-size: 100% 1lh;
+  background-size: 100% var(--dbbl-item-highlight-height, 1.5em);
 }
 
 .theme-dark .dbbl-has-leading-emoji {
