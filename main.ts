@@ -56,12 +56,46 @@ function isPortalPlaceholder(item: HTMLElement): boolean {
   return !content.textContent?.trim();
 }
 
+const LEADING_EMOJI = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?)*(?:[\u{E0020}-\u{E007E}]+\u{E007F})?)/u;
+
+function findLeadingEmoji(item: HTMLElement): string | null {
+  const visit = (parent: Node): string | null | undefined => {
+    for (const child of Array.from(parent.childNodes)) {
+      if (child.nodeType === 3) {
+        const text = child.textContent ?? "";
+        if (!text.trim()) continue;
+        const start = text.search(/\S/);
+        const match = text.slice(start).match(LEADING_EMOJI);
+        if (!match) return null;
+        const emojiNode = (child as Text).splitText(start);
+        const suffix = emojiNode.data.slice(match[0].length).match(/^[ \t]*/)?.[0] ?? "";
+        emojiNode.splitText(match[0].length + suffix.length);
+        const marker = item.ownerDocument.createElement("span");
+        marker.className = "dbbl-leading-emoji";
+        marker.dataset.emoji = match[0];
+        emojiNode.parentNode?.insertBefore(marker, emojiNode);
+        marker.append(emojiNode);
+        return match[0];
+      }
+      if (child.nodeType !== 1) continue;
+      const element = child as HTMLElement;
+      if (element.classList.contains("dbbl-leading-emoji")) return element.dataset.emoji ?? null;
+      if (element.matches("ul, ol, .list-bullet, .dbbl-leaf-marker, input, .dbbl-portal")) continue;
+      if (element.matches("img, svg, br")) return null;
+      const result = visit(element);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  };
+  return visit(item) ?? null;
+}
+
 class ReferenceGutter extends MarkdownRenderChild {
   private readonly gutter: HTMLElement;
   private readonly resizeObserver: ResizeObserver;
   private readonly mutationObserver: MutationObserver;
   private frame: number | null = null;
-  private badges: { item: HTMLElement; badge: HTMLElement }[] = [];
+  private badges: { item: HTMLElement; badge: HTMLElement; emoji?: HTMLElement }[] = [];
 
   constructor(
     container: HTMLElement,
@@ -124,7 +158,15 @@ class ReferenceGutter extends MarkdownRenderChild {
       badge.setAttribute("role", "img");
       badge.setAttribute("aria-label", badge.title);
       this.gutter.append(badge);
-      this.badges.push({ item, badge });
+      const leadingEmoji = findLeadingEmoji(item);
+      let emoji: HTMLElement | undefined;
+      if (leadingEmoji) {
+        emoji = this.containerEl.ownerDocument.createElement("span");
+        emoji.className = "dbbl-gutter-emoji";
+        emoji.textContent = leadingEmoji;
+        this.gutter.append(emoji);
+      }
+      this.badges.push({ item, badge, emoji });
     }
     this.scheduleLayout();
   }
@@ -135,10 +177,15 @@ class ReferenceGutter extends MarkdownRenderChild {
     this.frame = win.requestAnimationFrame(() => {
       this.frame = null;
       const top = this.containerEl.getBoundingClientRect().top;
-      for (const { item, badge } of this.badges) {
+      for (const { item, badge, emoji } of this.badges) {
         const visible = item.getClientRects().length > 0;
         badge.hidden = !visible;
-        if (visible) badge.style.top = `${item.getBoundingClientRect().top - top}px`;
+        if (emoji) emoji.hidden = !visible;
+        if (visible) {
+          const itemTop = `${item.getBoundingClientRect().top - top}px`;
+          badge.style.top = itemTop;
+          if (emoji) emoji.style.top = itemTop;
+        }
       }
     });
   }
@@ -437,12 +484,6 @@ export default class DependencyBulletListsPlugin extends Plugin {
 
       const content = item.querySelector(":scope > .list-bullet, :scope > .list-li-content, :scope > p");
       if (!content) continue;
-
-      const marker = document.createElement("span");
-      marker.className = "dbbl-leaf-marker";
-      marker.textContent = LEAF_EMOJI;
-      marker.setAttribute("aria-hidden", "true");
-      content.prepend(marker);
     }
   }
 

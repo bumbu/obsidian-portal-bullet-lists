@@ -67,7 +67,7 @@ const obsidian = {
 };
 
 const source = fs.readFileSync(path.join(__dirname, "..", "main.ts"), "utf8");
-const code = ts.transpileModule(source + "\nexports.testHelpers = { countPortalReferences, markReferencedItems, isPortalPlaceholder, ReferenceGutter, nextBlockId };", {
+const code = ts.transpileModule(source + "\nexports.testHelpers = { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId };", {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2018 },
 }).outputText;
 const moduleStub = { exports: {} };
@@ -86,7 +86,7 @@ vm.runInNewContext(code, {
   MutationObserver: class { observe() {} disconnect() {} },
 });
 const Plugin = moduleStub.exports.default;
-const { countPortalReferences, markReferencedItems, isPortalPlaceholder, ReferenceGutter, nextBlockId } = moduleStub.exports.testHelpers;
+const { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId } = moduleStub.exports.testHelpers;
 
 function createPlugin(markdown) {
   const file = new TFile();
@@ -181,6 +181,80 @@ test("portal-only placeholders do not create an extra badge for the mirrored roo
   assert.equal(isPortalPlaceholder(makeItem("", true, true)), false);
 });
 
+function domElement(tag = "span", classes = []) {
+  const element = {
+    nodeType: 1, tag, classes, childNodes: [], dataset: {},
+    classList: { contains: (name) => element.className === name || classes.includes(name) },
+    matches: (selector) => selector.split(", ").some((part) =>
+      part.startsWith(".") ? element.classList.contains(part.slice(1)) : tag === part,
+    ),
+    append(child) {
+      if (child.parentNode) {
+        child.parentNode.childNodes.splice(child.parentNode.childNodes.indexOf(child), 1);
+      }
+      child.parentNode = element;
+      element.childNodes.push(child);
+    },
+    insertBefore(child, reference) {
+      child.parentNode = element;
+      element.childNodes.splice(element.childNodes.indexOf(reference), 0, child);
+    },
+  };
+  element.ownerDocument = { createElement: (name) => domElement(name) };
+  return element;
+}
+
+function domText(data) {
+  const node = {
+    nodeType: 3, data,
+    get textContent() { return this.data; },
+    splitText(offset) {
+      const remainder = domText(this.data.slice(offset));
+      this.data = this.data.slice(0, offset);
+      const siblings = this.parentNode.childNodes;
+      remainder.parentNode = this.parentNode;
+      siblings.splice(siblings.indexOf(this) + 1, 0, remainder);
+      return remainder;
+    },
+  };
+  return node;
+}
+
+test("moves only a leading emoji into the gutter marker and preserves the source text", () => {
+  for (const emoji of ["🌿", "👩🏽‍💻", "🇺🇦", "1️⃣", "❤️"]) {
+    const item = domElement("li");
+    const bullet = domElement("span", ["list-bullet"]);
+    bullet.append(domText("•"));
+    const content = domElement("strong");
+    content.append(domText(`${emoji}  Task ${emoji}`));
+    item.append(bullet);
+    item.append(content);
+    assert.equal(findLeadingEmoji(item), emoji);
+    assert.equal(findLeadingEmoji(item), emoji);
+    assert.equal(content.childNodes.map((node) =>
+      node.nodeType === 3 ? node.data : node.childNodes[0].data,
+    ).join(""), `${emoji}  Task ${emoji}`);
+    assert.equal(content.childNodes.filter((node) => node.className === "dbbl-leading-emoji").length, 1);
+  }
+});
+
+test("ignores later emoji, nested child emoji, leaf markers, and inline images", () => {
+  const item = domElement("li");
+  const leaf = domElement("span", ["dbbl-leaf-marker"]);
+  leaf.append(domText("🌿"));
+  item.append(leaf);
+  item.append(domText("Task 🌿"));
+  const nested = domElement("ul");
+  nested.append(domText("🌿 Child"));
+  item.append(nested);
+  assert.equal(findLeadingEmoji(item), null);
+
+  const imageItem = domElement("li");
+  imageItem.append(domElement("img"));
+  imageItem.append(domText("🌿 Task"));
+  assert.equal(findLeadingEmoji(imageItem), null);
+});
+
 test("gutter shows all items including zero counts and refreshes on metadata changes", () => {
   let pending;
   let onChanged;
@@ -194,7 +268,7 @@ test("gutter shows all items including zero counts and refreshes on metadata cha
     replaceChildren() { this.children = []; },
     remove() {},
   }) };
-  const item = (id, top) => ({
+  const item = (id, top) => Object.assign(domElement("li"), {
     dataset: { dbblReferenceId: id },
     querySelectorAll: () => [],
     getClientRects: () => [1],
@@ -205,6 +279,8 @@ test("gutter shows all items including zero counts and refreshes on metadata cha
   placeholder.querySelectorAll = () => [portal];
   placeholder.cloneNode = () => ({ textContent: "", querySelectorAll: () => [] });
   const items = [item("dbbl-1", 110), item("dbbl-2", 150), placeholder, item("dbbl-1", 190), item("unused", 220), item(undefined, 250)];
+  items[0].append(domText("🌿 Target"));
+  items[3].append(domText("🌿 Target"));
   const container = {
     ownerDocument: doc,
     classList: { add() {}, remove() {} },
@@ -225,25 +301,29 @@ test("gutter shows all items including zero counts and refreshes on metadata cha
   const gutter = new ReferenceGutter(container, app, file);
   gutter.onload();
   pending();
-  assert.deepEqual(container.gutter.children.map((badge) => [badge.children[0].textContent, badge.style.top]), [
+  const badges = () => container.gutter.children.filter((child) => child.className === "dbbl-reference-badge");
+  const emojis = () => container.gutter.children.filter((child) => child.className === "dbbl-gutter-emoji");
+  assert.deepEqual(badges().map((badge) => [badge.children[0].textContent, badge.style.top]), [
     ["2", "10px"], ["1", "50px"], ["2", "90px"], ["0", "120px"], ["0", "150px"],
   ]);
-  assert.equal(container.gutter.children[0].title, "Referenced 2 times");
-  assert.deepEqual(container.gutter.children.map((badge) => Number(badge.style["--dbbl-reference-intensity"])), [
+  assert.deepEqual(emojis().map((emoji) => [emoji.textContent, emoji.style.top]), [["🌿", "10px"], ["🌿", "90px"]]);
+  assert.equal(badges()[0].title, "Referenced 2 times");
+  assert.deepEqual(badges().map((badge) => Number(badge.style["--dbbl-reference-intensity"])), [
     0.24, 0.18, 0.24, 0, 0,
   ]);
   cache = { links: [{ link: "#^dbbl-2", original: "[[#^dbbl-2]]" }] };
   onChanged(file);
   pending();
-  assert.deepEqual(container.gutter.children.map((badge) => [badge.children[0].textContent, badge.style.top]), [
+  assert.deepEqual(badges().map((badge) => [badge.children[0].textContent, badge.style.top]), [
     ["0", "10px"], ["1", "50px"], ["0", "90px"], ["0", "120px"], ["0", "150px"],
   ]);
-  assert.equal(Number(container.gutter.children[0].style["--dbbl-reference-intensity"]), 0);
-  assert.equal(Number(container.gutter.children[1].style["--dbbl-reference-intensity"]), 0.18);
+  assert.deepEqual(emojis().map((emoji) => [emoji.textContent, emoji.style.top]), [["🌿", "10px"], ["🌿", "90px"]]);
+  assert.equal(Number(badges()[0].style["--dbbl-reference-intensity"]), 0);
+  assert.equal(Number(badges()[1].style["--dbbl-reference-intensity"]), 0.18);
   cache = { links: Array.from({ length: 20 }, () => ({ link: "#^dbbl-1", original: "[[#^dbbl-1]]" })) };
   onChanged(file);
   pending();
-  assert.equal(Number(container.gutter.children[0].style["--dbbl-reference-intensity"]), 0.55);
+  assert.equal(Number(badges()[0].style["--dbbl-reference-intensity"]), 0.55);
   gutter.onunload();
 });
 
