@@ -71,6 +71,22 @@
 
 .dbbl-portal {
   display: block;
+  background-color: #fff8cc;
+}
+
+.theme-dark .dbbl-portal {
+  background-color: rgba(242, 223, 145, 0.12);
+}
+
+.dbbl-has-leading-emoji {
+  background-image: linear-gradient(#e2f4df, #e2f4df);
+  background-repeat: no-repeat;
+  background-size: 100% 1.5em;
+  background-size: 100% 1lh;
+}
+
+.theme-dark .dbbl-has-leading-emoji {
+  background-image: linear-gradient(rgba(141, 211, 136, 0.18), rgba(141, 211, 136, 0.18));
 }
 
 .dbbl-suggestion-item {
