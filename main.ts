@@ -47,7 +47,7 @@ function markReferencedItems(el: HTMLElement, cache: CachedMetadata, start: numb
 
 function isPortalPlaceholder(item: HTMLElement): boolean {
   const hasPortalRoot = Array.from(item.querySelectorAll<HTMLElement>(".dbbl-portal")).some((portal) =>
-    portal.closest("li") === item && portal.querySelector("ul > li, ol > li"),
+    portal.closest("li") === item && portal.dataset.dbblPortalRoot === "true",
   );
   if (!hasPortalRoot) return false;
 
@@ -144,8 +144,8 @@ class ReferenceGutter extends MarkdownRenderChild {
     const counts = countPortalReferences(cache);
     this.gutter.replaceChildren();
     this.badges = [];
-    for (const item of Array.from(this.containerEl.querySelectorAll<HTMLElement>("li"))) {
-      if (isPortalPlaceholder(item)) continue;
+    for (const item of Array.from(this.containerEl.querySelectorAll<HTMLElement>("li, .dbbl-portal[data-dbbl-portal-root]"))) {
+      if (item.matches("li") && isPortalPlaceholder(item)) continue;
       const count = counts.get(item.dataset.dbblReferenceId ?? "") ?? 0;
       const badge = this.containerEl.ownerDocument.createElement("span");
       badge.className = "dbbl-reference-badge";
@@ -193,6 +193,34 @@ class ReferenceGutter extends MarkdownRenderChild {
 
 function hasFrontmatterFlag(frontmatter: Record<string, any> | null | undefined): boolean {
   return !!frontmatter && Object.prototype.hasOwnProperty.call(frontmatter, REQUIREMENT_KEY);
+}
+
+function formatPortalList(wrapper: HTMLElement, portalId: string): void {
+  const list = wrapper.querySelector<HTMLElement>(":scope > ul, :scope > ol");
+  const root = list?.querySelector<HTMLElement>(":scope > li");
+  if (!list || !root || list.children.length !== 1) {
+    console.warn("Dependency Bullet Lists: could not format portal list.", portalId);
+    return;
+  }
+
+  for (const nestedList of Array.from(wrapper.querySelectorAll("ul"))) {
+    nestedList.classList.add("has-list-bullet");
+  }
+  for (const item of Array.from(wrapper.querySelectorAll<HTMLElement>("li"))) {
+    if (item === root) continue;
+    let bullet = item.querySelector<HTMLElement>(":scope > .list-bullet");
+    if (!bullet) {
+      bullet = item.ownerDocument.createElement("span");
+      bullet.className = "list-bullet";
+    }
+    item.prepend(bullet);
+  }
+
+  root.querySelector(":scope > .list-bullet")?.remove();
+  for (const name of Array.from(root.classList)) wrapper.classList.add(name);
+  wrapper.dataset.dbblPortalRoot = "true";
+  wrapper.dataset.dbblReferenceId = portalId;
+  wrapper.replaceChildren(...Array.from(root.childNodes));
 }
 
 function stripBlockId(text: string): string {
@@ -529,6 +557,7 @@ export default class DependencyBulletListsPlugin extends Plugin {
         }
       }
       await this.renderPortalTargets(wrapper, sourcePath, source, new Set([...ancestors, portalId]), cache);
+      formatPortalList(wrapper, portalId);
       link.replaceWith(wrapper);
     }
   }

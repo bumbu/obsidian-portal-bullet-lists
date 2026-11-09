@@ -6,19 +6,48 @@ const vm = require("node:vm");
 const ts = require("typescript");
 
 class Element {
-  constructor() {
+  constructor(tag = "div") {
+    this.tag = tag;
     this.children = [];
     this.attributes = {};
+    this.dataset = {};
+    this.className = "";
+    this.classList = {
+      add: (name) => { if (!this.className.split(" ").includes(name)) this.className = `${this.className} ${name}`.trim(); },
+      contains: (name) => this.className.split(" ").includes(name),
+      [Symbol.iterator]: () => this.className.split(" ").filter(Boolean)[Symbol.iterator](),
+    };
+    this.ownerDocument = { createElement: (name) => new Element(name) };
   }
+
+  get childNodes() { return this.children; }
 
   getAttribute(name) {
     return this.attributes[name] ?? null;
   }
 
-  querySelectorAll() {
+  querySelector(selector) {
+    if (selector === ":scope > ul, :scope > ol") return this.children.find((child) => child.tag === "ul" || child.tag === "ol") ?? null;
+    if (selector === ":scope > li") return this.children.find((child) => child.tag === "li") ?? null;
+    if (selector === ":scope > .list-bullet") return this.children.find((child) => child.classList?.contains("list-bullet")) ?? null;
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+
+  querySelectorAll(selector) {
     return this.children.flatMap((child) =>
-      child instanceof Link ? [child] : child instanceof Element ? child.querySelectorAll() : [],
+      child instanceof Element ? [
+        ...(selector === "a.internal-link, span.internal-link" && child instanceof Link
+          || selector === "ul" && child.tag === "ul"
+          || selector === "li" && child.tag === "li"
+          || selector === ".dbbl-portal" && child.classList.contains("dbbl-portal") ? [child] : []),
+        ...child.querySelectorAll(selector),
+      ] : [],
     );
+  }
+
+  remove() {
+    if (this.parent) this.parent.children.splice(this.parent.children.indexOf(this), 1);
+    this.parent = undefined;
   }
 
   replaceWith(replacement) {
@@ -28,14 +57,26 @@ class Element {
   }
 
   append(child) {
+    if (child.parent) child.remove();
     child.parent = this;
     this.children.push(child);
+  }
+
+  prepend(child) {
+    if (child.parent) child.remove();
+    child.parent = this;
+    this.children.unshift(child);
+  }
+
+  replaceChildren(...children) {
+    this.children = [];
+    for (const child of children) this.append(child);
   }
 }
 
 class Link extends Element {
   constructor(id) {
-    super();
+    super("a");
     this.attributes.href = `#^${id}`;
   }
 }
@@ -59,15 +100,31 @@ const obsidian = {
   MarkdownRenderer: {
     async render(_app, markdown, wrapper) {
       rendered.push(markdown);
-      for (const match of markdown.matchAll(/\[\[#\^([A-Za-z0-9-]+)\]\]/g)) {
-        wrapper.append(new Link(match[1]));
+      const stack = [];
+      for (const line of markdown.split("\n")) {
+        const match = line.match(/^( *)(?:[-*+]|\d+\.)\s+(.*)$/);
+        if (!match) continue;
+        const indent = match[1].length;
+        while (stack.length && stack[stack.length - 1].indent > indent) stack.pop();
+        if (!stack.length || stack[stack.length - 1].indent < indent) {
+          const list = new Element("ul");
+          const parent = stack.length ? stack[stack.length - 1].last : wrapper;
+          parent.append(list);
+          stack.push({ indent, list });
+        }
+        const item = new Element("li");
+        stack[stack.length - 1].list.append(item);
+        stack[stack.length - 1].last = item;
+        const link = match[2].match(/\[\[#\^([A-Za-z0-9-]+)\]\]/);
+        if (link) item.append(new Link(link[1]));
+        else item.append(new Element("text"));
       }
     },
   },
 };
 
 const source = fs.readFileSync(path.join(__dirname, "..", "main.ts"), "utf8");
-const code = ts.transpileModule(source + "\nexports.testHelpers = { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId };", {
+const code = ts.transpileModule(source + "\nexports.testHelpers = { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId, formatPortalList };", {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2018 },
 }).outputText;
 const moduleStub = { exports: {} };
@@ -79,14 +136,14 @@ vm.runInNewContext(code, {
     return obsidian;
   },
   document: {
-    createElement: () => new Element(),
-    createTextNode: (text) => ({ textContent: text }),
+    createElement: (name) => new Element(name),
+    createTextNode: (text) => Object.assign(new Element("text"), { textContent: text }),
   },
   ResizeObserver: class { observe() {} disconnect() {} },
   MutationObserver: class { observe() {} disconnect() {} },
 });
 const Plugin = moduleStub.exports.default;
-const { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId } = moduleStub.exports.testHelpers;
+const { countPortalReferences, markReferencedItems, isPortalPlaceholder, findLeadingEmoji, ReferenceGutter, nextBlockId, formatPortalList } = moduleStub.exports.testHelpers;
 
 function createPlugin(markdown) {
   const file = new TFile();
@@ -170,8 +227,8 @@ test("portal-only placeholders do not create an extra badge for the mirrored roo
       cloneNode: () => ({ textContent: text, querySelectorAll: () => [] }),
     };
     const portal = {
+      dataset: { dbblPortalRoot: hasRoot ? "true" : undefined },
       closest: () => nested ? {} : item,
-      querySelector: () => hasRoot ? {} : null,
     };
     return item;
   };
@@ -179,6 +236,54 @@ test("portal-only placeholders do not create an extra badge for the mirrored roo
   assert.equal(isPortalPlaceholder(makeItem("Prefix")), false);
   assert.equal(isPortalPlaceholder(makeItem("", false)), false);
   assert.equal(isPortalPlaceholder(makeItem("", true, true)), false);
+});
+
+test("portal root is unwrapped while descendant lists and bullets use Obsidian structure", () => {
+  const classes = () => {
+    const values = new Set();
+    return { add: (value) => values.add(value), contains: (value) => values.has(value), [Symbol.iterator]: () => values[Symbol.iterator]() };
+  };
+  const doc = { createElement: (tag) => ({ tag, className: "" }) };
+  const existingBullet = { className: "list-bullet" };
+  const child = {
+    ownerDocument: doc, children: [{ className: "text" }, existingBullet],
+    querySelector: () => existingBullet,
+    prepend(el) { this.children = [el, ...this.children.filter((node) => node !== el)]; },
+  };
+  const grandchild = {
+    ownerDocument: doc, children: [],
+    querySelector: () => null,
+    prepend(el) { this.children.unshift(el); },
+  };
+  const nested = { classList: classes() };
+  const nested2 = { classList: classes() };
+  const rootBullet = { removed: false, remove() { this.removed = true; } };
+  const text = { textContent: "Heating" };
+  const root = {
+    classList: classes(), childNodes: [text, nested],
+    querySelector: () => rootBullet,
+  };
+  root.classList.add("task-list-item");
+  const list = { children: [root], querySelector: () => root, classList: classes() };
+  const wrapper = {
+    dataset: {}, classList: classes(), children: [list],
+    querySelector: () => list,
+    querySelectorAll: (selector) => selector === "ul" ? [list, nested, nested2] : [root, child, grandchild],
+    replaceChildren(...nodes) { this.children = nodes; },
+  };
+
+  formatPortalList(wrapper, "heating");
+  assert.deepEqual(wrapper.children, [text, nested]);
+  assert.equal(wrapper.dataset.dbblPortalRoot, "true");
+  assert.equal(wrapper.dataset.dbblReferenceId, "heating");
+  assert.equal(wrapper.classList.contains("task-list-item"), true);
+  assert.equal(rootBullet.removed, true);
+  assert.equal(nested.classList.contains("has-list-bullet"), true);
+  assert.equal(nested2.classList.contains("has-list-bullet"), true);
+  assert.equal(child.children[0], existingBullet);
+  assert.equal(child.children.length, 2);
+  assert.equal(grandchild.children[0].tag, "span");
+  assert.equal(grandchild.children[0].className, "list-bullet");
 });
 
 function domElement(tag = "span", classes = []) {
@@ -275,10 +380,11 @@ test("gutter shows all items including zero counts and refreshes on metadata cha
     getBoundingClientRect: () => ({ top }),
   });
   const placeholder = item(undefined, 190);
-  const portal = { closest: () => placeholder, querySelector: () => ({}) };
+  const portal = { dataset: { dbblPortalRoot: "true" }, closest: () => placeholder };
   placeholder.querySelectorAll = () => [portal];
   placeholder.cloneNode = () => ({ textContent: "", querySelectorAll: () => [] });
-  const items = [item("dbbl-1", 110), item("dbbl-2", 150), placeholder, item("dbbl-1", 190), item("unused", 220), item(undefined, 250)];
+  const mirroredRoot = Object.assign(item("dbbl-1", 190), { tag: "div", className: "dbbl-portal" });
+  const items = [item("dbbl-1", 110), item("dbbl-2", 150), placeholder, mirroredRoot, item("unused", 220), item(undefined, 250)];
   items[0].append(domText("🌿 Target"));
   items[3].append(domText("🌿 Target"));
   const container = {
@@ -433,9 +539,18 @@ test("renders nested portals as dedented lists and allows repeated references", 
     "- Inner ^dbbl-2\n    - Leaf",
     "- Inner ^dbbl-2\n    - Leaf",
   ]);
-  assert.equal(root.children[0].children.length, 2);
-  assert.equal(root.children[0].children[0].className, "dbbl-portal");
-  assert.equal(root.children[0].children[1].className, "dbbl-portal");
+  const outer = root.children[0];
+  assert.equal(outer.children[0].tag, "text");
+  assert.equal(outer.children[1].tag, "ul");
+  assert.equal(outer.children[1].classList.contains("has-list-bullet"), true);
+  const portals = outer.querySelectorAll(".dbbl-portal");
+  assert.equal(portals.length, 2);
+  assert.equal(portals[0].dataset.dbblReferenceId, "dbbl-2");
+  assert.equal(portals[0].children[0].tag, "text");
+  for (const item of outer.querySelectorAll("li")) {
+    assert.equal(item.children[0].tag, "span");
+    assert.equal(item.children[0].className, "list-bullet");
+  }
 });
 
 test("reports circular portal references instead of recursing indefinitely", async () => {
@@ -447,5 +562,6 @@ test("reports circular portal references instead of recursing indefinitely", asy
   await createPlugin(markdown).renderPortalTargets(root, "note.md");
 
   assert.equal(rendered.length, 2);
-  assert.equal(root.children[0].children[0].children[0].textContent, "[circular portal: #^dbbl-1]");
+  const allText = (node) => [node.textContent, ...(node.children ?? []).flatMap(allText)].filter(Boolean);
+  assert.ok(allText(root).includes("[circular portal: #^dbbl-1]"));
 });
