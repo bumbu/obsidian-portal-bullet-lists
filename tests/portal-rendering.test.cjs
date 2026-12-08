@@ -378,6 +378,15 @@ test("ignores later emoji, nested child emoji, leaf markers, and inline images",
   assert.equal(findLeadingEmoji(imageItem), null);
 });
 
+test("finds a leading emoji after a list collapse indicator", () => {
+  const item = domElement("li");
+  const collapseIndicator = domElement("span", ["collapse-indicator"]);
+  collapseIndicator.append(domElement("svg"));
+  item.append(collapseIndicator);
+  item.append(domText("🏡 Loft storage"));
+  assert.equal(findLeadingEmoji(item), "🏡");
+});
+
 test("gutter shows all items including zero counts and refreshes on metadata changes", () => {
   let pending;
   let onChanged;

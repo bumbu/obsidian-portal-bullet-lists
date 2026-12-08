@@ -56,7 +56,7 @@ function isPortalPlaceholder(item: HTMLElement): boolean {
   return !content.textContent?.trim();
 }
 
-const LEADING_EMOJI = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?)*(?:[\u{E0020}-\u{E007E}]+\u{E007F})?)/u;
+const LEADING_EMOJI = /^(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|(?![#*0-9])\p{Emoji}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?(?:\u200D(?![#*0-9])\p{Emoji}[\uFE0E\uFE0F]?\p{Emoji_Modifier}?)*(?:[\u{E0020}-\u{E007E}]+\u{E007F})?)/u;
 
 function findLeadingEmoji(item: HTMLElement): string | null {
   const visit = (parent: Node): string | null | undefined => {
@@ -80,7 +80,7 @@ function findLeadingEmoji(item: HTMLElement): string | null {
       if (child.nodeType !== 1) continue;
       const element = child as HTMLElement;
       if (element.classList.contains("dbbl-leading-emoji")) return element.dataset.emoji ?? null;
-      if (element.matches("ul, ol, .list-bullet, .dbbl-leaf-marker, input, .dbbl-portal")) continue;
+      if (element.matches("ul, ol, .list-bullet, .dbbl-leaf-marker, input, .dbbl-portal, .collapse-indicator")) continue;
       if (element.matches("img, svg, br")) return null;
       const result = visit(element);
       if (result !== undefined) return result;
